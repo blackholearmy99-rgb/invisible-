@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>Invisible TXT Steganography (100% Blank)</title>
+<style>
+  body { font-family: Arial; padding: 20px; }
+  input, textarea, button { width: 100%; padding: 10px; margin: 8px 0; }
+  .box { border: 1px solid #ccc; padding: 15px; margin-bottom: 20px; }
+</style>
+</head>
+<body>
+
+<h2>Invisible TXT Encoder</h2>
+<div class="box">
+  <input type="file" id="baseTxt" accept=".txt">
+  <textarea id="hiddenData" rows="4" placeholder="Secret message"></textarea>
+  <input type="password" id="password" placeholder="Password">
+  <button id="embedBtn">Embed & Download</button>
+</div>
+
+<h2>Invisible TXT Decoder</h2>
+<div class="box">
+  <input type="file" id="stegoTxt" accept=".txt">
+  <input type="password" id="password2" placeholder="Password">
+  <button id="decodeBtn">Decode</button>
+  <pre id="output"></pre>
+</div>
+
+<script>
+window.addEventListener("DOMContentLoaded", () => {
+
+function str2ab(str){ return new TextEncoder().encode(str); }
+function ab2str(buf){ return new TextDecoder().decode(buf); }
+
+async function deriveKey(password, salt){
+  const keyMaterial = await crypto.subtle.importKey(
+    "raw",
+    str2ab(password),
+    { name: "PBKDF2" },
+    false,
+    ["deriveKey"]
+  );
+
+  return crypto.subtle.deriveKey(
+    {
+      name: "PBKDF2",
+      salt,
+      iterations: 200000,
+      hash: "SHA-256",
+    },
+    keyMaterial,
+    { name: "AES-GCM", length: 256 },
+    false,
+    ["encrypt", "decrypt"]
+  );
+}
+
+async function encrypt(password, text){
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const iv   = crypto.getRandomValues(new Uint8Array(12));
+
+  const key = await deriveKey(password, salt);
+
+  const ciphertext = new Uint8Array(
+    await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, str2ab(text))
+  );
+
+  return btoa(JSON.stringify({
+    salt: [...salt],
+    iv:   [...iv],
+    ct:   [...ciphertext]
+  }));
+}
+
+async function decrypt(password, base64){
+  const data = JSON.parse(atob(base64));
+
+  const key = await deriveKey(password, new Uint8Array(data.salt));
+
+  const plain = await crypto.subtle.decrypt(
+    { name: "AES-GCM", iv: new Uint8Array(data.iv) },
+    key,
+    new Uint8Array(data.ct)
+  );
+
+  return ab2str(new Uint8Array(plain));
+}
+
+// SPACE = 0, TAB = 1
+function encodeBits(str){
+  return [...str]
+    .map(ch =>
+      ch.charCodeAt(0)
+       .toString(2)
+       .padStart(16,"0")
+       .replace(/0/g, " ")
+       .replace(/1/g, "\t")
+    )
+    .join("");
+}
+
+function decodeBits(txt){
+  const bits = txt
+    .replace(/ /g, "0")
+    .replace(/\t/g, "1");
+
+  let out = "";
+  for(let i=0;i<bits.length;i+=16){
+    out += String.fromCharCode(parseInt(bits.slice(i, i+16), 2));
+  }
+  return out;
+}
+
+// helper: find last invisible sequence (spaces/tabs)
+function extractInvisible(txt){
+  const match = txt.match(/[\t ]+$/);
+  return match ? match[0] : "";
+}
+
+embedBtn.onclick = async () => {
+  const f = baseTxt.files[0];
+  if(!f){ alert("Select TXT file"); return; }
+  if(!password.value){ alert("Enter password"); return; }
+
+  const originalText = await f.text();
+  const secret = hiddenData.value;
+
+  const encrypted = await encrypt(password.value, secret);
+  const encoded = encodeBits(encrypted);
+
+  // append invisible data at the very end
+  const finalText = originalText.replace(/\s+$/,"") + encoded;
+
+  const blob = new Blob([finalText], { type: "text/plain" });
+  const url = URL.createObjectURL(blob);
+
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = f.name.replace(/\.txt$/i,"") + "-invisible.txt";
+  a.click();
+  URL.revokeObjectURL(url);
+};
+
+decodeBtn.onclick = async () => {
+  const f = stegoTxt.files[0];
+  if(!f){ alert("Select TXT file"); return; }
+  if(!password2.value){ alert("Enter password"); return; }
+
+  const txt = await f.text();
+
+  const encoded = extractInvisible(txt);
+  if(!encoded){
+    output.textContent = "No hidden data found.";
+    return;
+  }
+
+  const decoded = decodeBits(encoded);
+
+  try{
+    const plain = await decrypt(password2.value, decoded);
+    output.textContent = plain;
+  }catch(e){
+    output.textContent = "Wrong password or corrupted file.";
+  }
+};
+
+});
+</script>
+
+</body>
+</html>
